@@ -761,10 +761,11 @@ public enum WacomDeviceRegistry {
             confidence: .crossReferenced, activeWidthMM: 224, activeHeightMM: 140),
         .init(
             // Dimensions corrected to kernel wacom_features_0xBA (65024×40640).
-            productID: 0x00BA, name: "Intuos4 L (PTK-840)",  // ⚠ from kernel
+            productID: 0x00BA, name: "Intuos4 L (PTK-840)",  // dims kernel + OTD
             parser: .intuosV1, maxX: 65024, maxY: 40640, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
-            seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])], activeWidthMM: 325, activeHeightMM: 203),
+            seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
+            confidence: .crossReferenced, activeWidthMM: 325, activeHeightMM: 203),
         .init(
             productID: 0x00BB, name: "Intuos4 XL (PTK-1240)",
             parser: .intuosV1, maxX: 97536, maxY: 60960, maxPressure: 2047,
@@ -773,10 +774,11 @@ public enum WacomDeviceRegistry {
             confidence: .crossReferenced, activeWidthMM: 488, activeHeightMM: 305),
         .init(
             // Dimensions corrected to kernel wacom_features_0xBC (40640×25400).
-            productID: 0x00BC, name: "Intuos4 WL (PTK-540WL)",  // ⚠ from kernel
+            productID: 0x00BC, name: "Intuos4 WL (PTK-540WL)",  // dims kernel + OTD
             parser: .intuosV1, maxX: 40640, maxY: 25400, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
-            seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])], activeWidthMM: 203, activeHeightMM: 127),
+            seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
+            confidence: .crossReferenced, activeWidthMM: 203, activeHeightMM: 127),
         .init(
             // BT Classic PID for the same PTK-540WL: libwacom
             // wacom-intuos4-6x9-wl.tablet lists DeviceMatch
@@ -798,7 +800,7 @@ public enum WacomDeviceRegistry {
         // │PTH-650 │ 1   │ Intuos5 M           │   0x0027    │    unknown   │  —   │
         // │PTH-850 │ 1   │ Intuos5 L           │   0x0028    │    unknown   │  —   │
         // │PTH-451 │ 2   │ Intuos Pro S (1st)  │   0x0314    │    unknown   │  —   │
-        // │PTH-651 │ 2   │ Intuos Pro M (1st)  │   0x0316    │    unknown   │  —   │
+        // │PTH-651 │ 2   │ Intuos Pro M (1st)  │   0x0315    │    unknown   │  —   │
         // │PTH-851 │ 2   │ Intuos Pro L (1st)  │   0x00F8    │    unknown   │  —   │
         // │                                                                          │
         // │ These are all IntuosV1 format. Intuos Pro 2nd-gen (PTH-460/660/860)   │
@@ -830,14 +832,33 @@ public enum WacomDeviceRegistry {
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
             confidence: .crossReferenced, activeWidthMM: 224, activeHeightMM: 140),
         .init(
-            // Same confirmation and same untouched touch-capability gap as
-            // 0x0026 above; activeWidthMM corrected 330→325 to match
-            // (325.12mm). Confirmed 2026-08-03.
+            // Same confirmation as 0x0026 above; activeWidthMM corrected
+            // 330→325 to match (325.12mm). Confirmed 2026-08-03.
+            //
+            // Touch confirmed live 2026-08-08 via two hardware discovery
+            // captures against this exact unit, one per interface (the pen
+            // interface's own report 0x02 is a fixed 10 bytes; the touch
+            // interface's report 0x02 is a fixed 64 bytes — same report ID,
+            // different interfaces, told apart by length, which is exactly
+            // what confused earlier capture attempts before the capture tool
+            // itself was fixed to stop misattributing reports across
+            // interfaces). The 64-byte report matches IntuosV1Decoder's
+            // existing BPT3ContainerDecoder dispatch (`id == 0x02 && length
+            // == 64`) byte-for-byte: 8-byte slot stride from offset 2, slot
+            // key 2–17, bit-7 down flag, nibble-packed 12-bit X/Y, width/
+            // height bytes — the same format already shipping for CTH-690.
+            // No decoder change needed, only this flag. touchMaxX/Y are the
+            // format's natural 12-bit ceiling, corroborated independently by
+            // OpenTabletDriver's PTH-850.json ("Touch": {"MaxX": 4095,
+            // "MaxY": 4095}). maxTouchContacts mirrors CTH-690's 16 — the
+            // slot-key range (2–17) is the same protocol, not device-specific.
             productID: 0x0028, name: "Intuos5 L (PTH-850)",
             parser: .intuosV1, maxX: 65024, maxY: 40640, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
+            hasFingerTouch: true, maxTouchContacts: 16,
+            touchMaxX: 4095, touchMaxY: 4095,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            confidence: .crossReferenced, activeWidthMM: 325, activeHeightMM: 203),
+            confidence: .verified, activeWidthMM: 325, activeHeightMM: 203),
 
         // ── Intuos Pro first-gen (PTH-x51, 2013) — intuosV1 parser ───────────
         // Renamed from "Intuos5" to "Intuos Pro"; same HID format.
@@ -853,6 +874,11 @@ public enum WacomDeviceRegistry {
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
             confidence: .crossReferenced, activeWidthMM: 157, activeHeightMM: 98),
         .init(
+            // ⚠ estimated, and NOT the PID PTH-651 hardware was observed to
+            // use — see 0x0315 below, confirmed by capture 2026-08-19. Kept
+            // rather than deleted because some later boards are reported to
+            // enumerate here; treat as an unconfirmed variant, not the
+            // canonical row for this model.
             productID: 0x0316, name: "Intuos Pro M (PTH-651)",  // ⚠ estimated
             parser: .intuosV1, maxX: 44704, maxY: 27940, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
@@ -898,12 +924,26 @@ public enum WacomDeviceRegistry {
             // 0x0352 as the Cintiq Pro 32 pen interface (PairedID 0x0356 is
             // its separate touch interface — no registry entry; it would need
             // its own touch decoder). The real PTH-460 lives at 0x0392/0x03DC.
-            // Dimensions: libwacom Width=686 Height=381 mm × 200 units/mm.
-            productID: 0x0352, name: "Cintiq Pro 32 (DTH-3220)",  // ⚠ recognition-only
-            parser: .intuosV2, maxX: 137200, maxY: 76200, maxPressure: 8191,
+            //
+            // Dimensions were libwacom's Width=686 Height=381 mm (maxX 137200,
+            // maxY 76200) until 2026-08-14. OTD gained a config for this PID
+            // (upstream #4974) giving 701.92 × 396.58 mm — same 200 units/mm
+            // scale, so not a units disagreement — and Wacom's own spec sheet
+            // prints 697 × 392 mm. Two sources within ~5 mm of each other and
+            // 11–16 mm off libwacom makes libwacom the outlier here, so the
+            // OTD figures are used. Wacom's printed value is a rounded consumer
+            // spec and only breaks the tie; it is not the primary source.
+            //
+            // Same commit added initSteps, which this row was missing: OTD's
+            // FeatureInitReport `AgI=` is [0x02, 0x02], and every other
+            // intuosV2 pen display in this table already carried it.
+            productID: 0x0352, name: "Cintiq Pro 32 (DTH-3220)",  // ⚠ dims OTD + Wacom spec sheet
+            parser: .intuosV2, maxX: 140384, maxY: 79316, maxPressure: 8191,
             buttonCount: 0, hasTouchRing: false, hasEraser: true,
             isPenDisplay: true,
-            seizeUSB: true, activeWidthMM: 686, activeHeightMM: 381),
+            seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
+            confidence: .crossReferenced,
+            activeWidthMM: 701.92, activeHeightMM: 396.58),
         .init(
             productID: 0x0357, name: "Intuos Pro M (PTH-660)",  // ✓ confirmed live
             parser: .intuosV2, maxX: 44800, maxY: 29600, maxPressure: 8191,
@@ -1004,19 +1044,19 @@ public enum WacomDeviceRegistry {
         .init(
             // Same 147.2×92.0mm chassis as CTH-460 (0x00D1) — see that row's
             // manual cross-check. Confirmed 2026-08-03.
-            productID: 0x00D6, name: "Bamboo Fun Pen & Touch (CTH-461)",  // ⚠ from kernel — kernel 0xD6 (BambooPT 2FG 4x5); previously misnamed CTL-460 (that's 0x00D4)
+            productID: 0x00D6, name: "Bamboo Fun Pen & Touch (CTH-461)",  // dims kernel + OTD; kernel 0xD6 (BambooPT 2FG 4x5); previously misnamed CTL-460 (that's 0x00D4)
             parser: .bamboo, maxX: 14720, maxY: 9200, maxPressure: 1023,
             buttonCount: 4, hasTouchRing: false, hasEraser: false,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            activeWidthMM: 147, activeHeightMM: 92),
+            confidence: .crossReferenced, activeWidthMM: 147, activeHeightMM: 92),
         .init(
             // Same 147.2×92.0mm chassis as CTH-460 (0x00D1) — see that row's
             // manual cross-check. Confirmed 2026-08-03.
-            productID: 0x00D7, name: "Bamboo Pen & Touch (small)",  // ⚠ from kernel — dims from kernel 0xD7 (BambooPT 2FG Small); name attribution uncertain
+            productID: 0x00D7, name: "Bamboo Pen & Touch (small)",  // dims kernel + OTD (kernel 0xD7, BambooPT 2FG Small); ⚠ name attribution still uncertain
             parser: .bamboo, maxX: 14720, maxY: 9200, maxPressure: 1023,
             buttonCount: 4, hasTouchRing: false, hasEraser: false,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            activeWidthMM: 147, activeHeightMM: 92),
+            confidence: .crossReferenced, activeWidthMM: 147, activeHeightMM: 92),
         .init(
             // Same 147.2×92.0mm chassis as CTH-460 (0x00D1) — see that row's
             // manual cross-check. Confirmed 2026-08-03.
@@ -1026,11 +1066,11 @@ public enum WacomDeviceRegistry {
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
             confidence: .crossReferenced, activeWidthMM: 147, activeHeightMM: 92),
         .init(
-            productID: 0x00DB, name: "Bamboo Pen & Touch SE (CTH-661SE)",  // ⚠ from kernel — dims from kernel 0xDB (Bamboo 2FG 6x8 SE); name attribution uncertain
+            productID: 0x00DB, name: "Bamboo Pen & Touch SE (CTH-661SE)",  // dims kernel + OTD (kernel 0xDB, Bamboo 2FG 6x8 SE); ⚠ name attribution still uncertain
             parser: .bamboo, maxX: 21648, maxY: 13700, maxPressure: 1023,
             buttonCount: 4, hasTouchRing: false, hasEraser: false,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            activeWidthMM: 217, activeHeightMM: 137),
+            confidence: .crossReferenced, activeWidthMM: 217, activeHeightMM: 137),
         .init(
             // libwacom wacom-bamboo-4fg-s-t.tablet: "second generation BambooPT",
             // no stylus, 2FG touch (4FG gesture). maxPressure 0 is intentional —
@@ -1101,7 +1141,8 @@ public enum WacomDeviceRegistry {
             parser: .cintiqV1, maxX: 87200, maxY: 65600, maxPressure: 2047,
             buttonCount: 18, hasTouchRing: false, hasEraser: true,
             isPenDisplay: true,
-            seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])], activeWidthMM: 432, activeHeightMM: 330),
+            seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
+            confidence: .crossReferenced, activeWidthMM: 432, activeHeightMM: 330),
         .init(
             productID: 0x00F4, name: "Cintiq 24HD (DTK-2400)",  // ✓ confirmed live
             parser: .cintiqV1, maxX: 104480, maxY: 65600, maxPressure: 2047,
@@ -1137,32 +1178,92 @@ public enum WacomDeviceRegistry {
         // estimation error; corrected during the 2026-05-15 DTUS pass.
 
         // ── Intuos4 (PTK) additional variants ────────────────────────────────
+        // activeWidthMM/HeightMM on both rows were rounded spec-sheet figures
+        // rather than the digitizer's real extent. Checking every intuosV1 row
+        // against `maxX / 5080 × 25.4` (the family's native resolution), all of
+        // them agree to within ±0.5mm except these two and 0x0315 — the three
+        // rows sourced from OTD. On 0x0029 the declared height moved the
+        // opposite direction from its width, so this is a different source
+        // rather than rounding. Corrected to match each row's PTH twin
+        // (0x0026 and 0x0027), which carry identical maxX/maxY. Buttons and
+        // coordinates untouched. See feedback on manual specs not being
+        // authoritative. Corrected 2026-08-22.
         .init(
             productID: 0x0029, name: "Wacom PTK-450",  // ⚠ from OTD
             parser: .intuosV1, maxX: 31496, maxY: 19685, maxPressure: 2047,
             buttonCount: 6, hasTouchRing: true, hasEraser: true,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            confidence: .crossReferenced, activeWidthMM: 152, activeHeightMM: 102),
+            confidence: .crossReferenced, activeWidthMM: 157, activeHeightMM: 98),
         .init(
             productID: 0x002A, name: "Wacom PTK-650",  // ⚠ from OTD
             parser: .intuosV1, maxX: 44704, maxY: 27940, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            confidence: .crossReferenced, activeWidthMM: 229, activeHeightMM: 152),
+            confidence: .crossReferenced, activeWidthMM: 224, activeHeightMM: 140),
 
         // ── Intuos Pro first-gen additional variant ───────────────────────────
         .init(
-            productID: 0x0315, name: "Wacom PTH-651",  // ⚠ from OTD
+            // This is the PID real PTH-651 hardware enumerates as — confirmed
+            // by three discovery captures from a reporter's unit, 2026-08-19.
+            // (The family table above previously listed PTH-651 as 0x0316;
+            // that was the error, now corrected there.)
+            //
+            // hasTouchRing was false, contradicted by those captures: the pad
+            // report 0x03 on the 0xFF0D interface carries byte 2 = 0 plus
+            // 129–199, i.e. the intuosV1 `ring1 = data[2]` layout with bit 7
+            // as the active flag and bits 6–0 as the 0–127 angular position.
+            // Byte 4 is a clean single-bit eight-key mask and byte 3 bit 0 is
+            // the ninth bit, matching `(data[4] << 1) | (data[3] & 0x01)`.
+            //
+            // activeWidthMM/HeightMM were 229×152 — the rounded spec-sheet
+            // figure. maxX/maxY at the family's 5080 lpi give 223.5×139.7, and
+            // every other intuosV1 row agrees with that computation to within
+            // ±0.5mm. Corrected to match this row's PTH-650 twin (0x0027),
+            // which carries identical maxX/maxY.
+            //
+            // Touch: the 64-byte report 0x02 on the separate 0xFF00 interface
+            // is the BPT3 container byte-for-byte — 8-byte slot stride from
+            // offset 2, slot keys inside 2–17, bit-7 down flag, nibble-packed
+            // 12-bit X/Y, width/height bytes. IntuosV1Decoder already
+            // dispatches `id == 0x02 && length == 64` to it, so this flag is
+            // the entire switch; no decoder change was needed.
+            //
+            // touchMaxX/Y are REASONED, not measured — the captures only ever
+            // reached 3535 on one axis while the other hit 4079. Two readings
+            // were possible: a genuinely lower ceiling on that axis, or an
+            // under-swept axis. Anisotropic normalization settles it. If the
+            // sensor used fixed counts per mm and the long axis topped out at
+            // the 12-bit ceiling, the short axis would reach 4095 × 140/224 =
+            // 2559. The observed 3535 is 38% above that, and this holds under
+            // *either* axis assignment, so the sensor cannot be isotropic —
+            // it normalizes each axis independently to the full 12-bit range.
+            // Hence 4095/4095, matching PTH-850 (0x0028) and OTD's
+            // PTH-850.json for the same protocol.
+            //
+            // Axis assignment assumed un-transposed. The asymmetry needs no
+            // transposition to explain: the captures came from someone testing
+            // touch, i.e. mostly vertical two-finger scrolling, which sweeps Y
+            // far more than X — exactly the observed signature. The same
+            // formula is already validated on PTH-850 and CTH-690, same
+            // protocol family. If touch comes out rotated 90° on hardware,
+            // this assumption is what to revisit first.
+            //
+            // maxTouchContacts mirrors CTH-690/PTH-850: slot range 2–17 is a
+            // property of the protocol, not the device, so 16 is the ceiling
+            // even though the spec sheet advertises 10 fingers.
+            productID: 0x0315, name: "Intuos Pro M (PTH-651)",
             parser: .intuosV1, maxX: 44704, maxY: 27940, maxPressure: 2047,
-            buttonCount: 8, hasTouchRing: false, hasEraser: true,
+            buttonCount: 8, hasTouchRing: true, hasEraser: true,
+            hasFingerTouch: true, maxTouchContacts: 16,
+            touchMaxX: 4095, touchMaxY: 4095,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
-            confidence: .crossReferenced, activeWidthMM: 229, activeHeightMM: 152),
+            confidence: .crossReferenced, activeWidthMM: 224, activeHeightMM: 140),
 
         // ── Intuos Pro second-gen Bluetooth Classic PIDs (PTH-460/660/860) ──────
         // These PIDs appear when the tablet connects over BT Classic (transport="Bluetooth").
         // Coordinate ranges match the USB entries; seizeUSB=false (BT Classic needs no seizure).
         .init(
-            productID: 0x0360, name: "Wacom PTH-660",  // ⚠ from OTD
+            productID: 0x0360, name: "Wacom PTH-660",  // dims kernel + OTD
             parser: .intuosV2, maxX: 44800, maxY: 29600, maxPressure: 8191,
             buttonCount: 8, hasTouchRing: true, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
@@ -1172,7 +1273,8 @@ public enum WacomDeviceRegistry {
             // actually drives BT touch projection (confirmed working
             // 2026-05-22).  Kept here as a defensive fallback.
             touchMaxX: 8960, touchMaxY: 5920,
-            seizeUSB: false, activeWidthMM: 229, activeHeightMM: 152),
+            seizeUSB: false,
+            confidence: .crossReferenced, activeWidthMM: 229, activeHeightMM: 152),
         .init(
             productID: 0x0361, name: "Intuos Pro L (PTH-860) BT",  // ✓ confirmed live (BT Classic)
             parser: .intuosV2, maxX: 62200, maxY: 43200, maxPressure: 8191,
@@ -1384,7 +1486,19 @@ public enum WacomDeviceRegistry {
             // the kernel (wacom_features_0x33E); capture ranges consistent.
             // LP-190K pen has no eraser end.
             hasFingerTouch: true, maxTouchContacts: 16,
-            touchMaxX: 4095, touchMaxY: 4095,
+            // NOT the 12-bit ceiling, despite the 12-bit field. The kernel
+            // hardcodes touch ranges for this whole protocol family because
+            // the touch descriptor declares nothing usable, and it splits by
+            // generation (`wacom_wac.c`, the WACOM_PKGLEN_BBTOUCH3 block):
+            // INTUOSHT2 — this device — gets pen max / 10, while Intuos5/Pro
+            // gets a flat 4096. 21600/10 × 13500/10 lands on exactly 10.0
+            // units/mm on both axes over the 216 × 135 mm surface, and the
+            // 2026-07-03 capture agrees: its Y high byte tops out at 84,
+            // i.e. 1350 >> 4, exactly this ceiling. Touch pointer motion is
+            // relative and scaled by coordinate/touchMax, so the previous
+            // 4095/4095 divided every gesture down by 1.9× in X and 3.0× in
+            // Y — a full-surface swipe crossed a third of the screen.
+            touchMaxX: 2160, touchMaxY: 1350,
             seizeUSB: false, initSteps: [.featureReport([0x02, 0x02])],
             confidence: .crossReferenced, activeWidthMM: 216, activeHeightMM: 135),
 
@@ -1638,6 +1752,10 @@ public enum WacomDeviceRegistry {
             parser: .intuosV2, maxX: 120032, maxY: 67868, maxPressure: 8191,
             buttonCount: 8, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
+            // touchMaxX/Y from this PID's own touch report descriptor
+            // (linuxwacom/wacom-hid-descriptors, 2026-08-06): Logical Maximum
+            // 23848 x 13412 on report 0x0C.
+            touchMaxX: 23848, touchMaxY: 13412,
             isPenDisplay: true,
             seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
             confidence: .crossReferenced,
@@ -2152,6 +2270,10 @@ public enum WacomDeviceRegistry {
             parser: .intuosV2, maxX: 71200, maxY: 40600, maxPressure: 8191,
             buttonCount: 0, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
+            // touchMaxX/Y from the paired 0x0354 interface's own touch report
+            // descriptor (linuxwacom/wacom-hid-descriptors, 2026-08-06):
+            // Logical Maximum 13824 x 7776 on report 0x0C.
+            touchMaxX: 13824, touchMaxY: 7776,
             isPenDisplay: true,
             seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
             activeWidthMM: 356, activeHeightMM: 203),
@@ -2160,6 +2282,10 @@ public enum WacomDeviceRegistry {
             parser: .intuosV2, maxX: 71200, maxY: 40600, maxPressure: 8191,
             buttonCount: 0, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
+            // touchMaxX/Y confirmed directly from this PID's own touch report
+            // descriptor (linuxwacom/wacom-hid-descriptors, 2026-08-06):
+            // Logical Maximum 13824 x 7776 on report 0x0C.
+            touchMaxX: 13824, touchMaxY: 7776,
             isPenDisplay: true,
             seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
             activeWidthMM: 356, activeHeightMM: 203),
@@ -2195,6 +2321,11 @@ public enum WacomDeviceRegistry {
             parser: .intuosV2, maxX: 76200, maxY: 40600, maxPressure: 8191,
             buttonCount: 8, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
+            // touchMaxX/Y decoded from this PID's own raw touch report
+            // descriptor via TabletKit's descriptor-dump tool
+            // (linuxwacom/wacom-hid-descriptors, 2026-08-06): Logical Maximum
+            // 15276 x 8592 on report 0x0C.
+            touchMaxX: 15276, touchMaxY: 8592,
             isPenDisplay: true,
             seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
             activeWidthMM: 381, activeHeightMM: 203),
@@ -2218,6 +2349,11 @@ public enum WacomDeviceRegistry {
             parser: .intuosV2, maxX: 34815, maxY: 18779, maxPressure: 4095,
             buttonCount: 0, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: true, maxTouchContacts: 5,
+            // touchMaxX/Y decoded from this PID's own raw touch report
+            // descriptor via TabletKit's descriptor-dump tool
+            // (linuxwacom/wacom-hid-descriptors, 2026-08-06): Logical Maximum
+            // 11752 x 6608 on report 0x0C.
+            touchMaxX: 11752, touchMaxY: 6608,
             isPenDisplay: true,
             seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
             activeWidthMM: 330, activeHeightMM: 178),
@@ -2342,12 +2478,13 @@ public enum WacomDeviceRegistry {
             // exact pen active area with 0x0304 (DTK-1300) per Wacom's own
             // IPI booklet for this model pair — see that row's note.
             // Confirmed 2026-08-03.
-            productID: 0x0333, name: "Cintiq 13HD Touch (DTH-1300)",  // ⚠ from kernel (WACOM_13HD type)
+            productID: 0x0333, name: "Cintiq 13HD Touch (DTH-1300)",  // dims kernel (WACOM_13HD type) + OTD
             parser: .cintiqV1, maxX: 59552, maxY: 33848, maxPressure: 2047,
             buttonCount: 8, hasTouchRing: false, hasEraser: true,
             hasFingerTouch: false, maxTouchContacts: 0,
             isPenDisplay: true,
-            seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])], activeWidthMM: 299, activeHeightMM: 171),
+            seizeUSB: true, initSteps: [.featureReport([0x02, 0x02])],
+            confidence: .crossReferenced, activeWidthMM: 299, activeHeightMM: 171),
 
         // Name-only: PL report family (wacom_pl_irq) has no decoder here.
         // Kernel dims in comments for when one lands.

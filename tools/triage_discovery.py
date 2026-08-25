@@ -130,7 +130,15 @@ def validate(doc: dict, kind: str) -> list[str]:
                         "capture is not usable for a registry entry")
     if not dev.get("name"):
         problems.append("deviceInfo.name is empty")
-    if not doc.get("reports"):
+    # captureVersion >= 7 records every interface, and the top-level block is
+    # only the primary one's.  A tablet whose pen interface stays silent
+    # pending a mode-switch write, while a secondary interface streams touch
+    # data, is a usable capture with an empty top level — flagging it as
+    # empty would condemn the exact file the multi-interface capture exists
+    # to produce.
+    if not doc.get("reports") and not any(
+            isinstance(i, dict) and i.get("reports")
+            for i in (doc.get("interfaces") or [])):
         problems.append("no `reports` captured")
 
     # Privacy: older captures may still carry a serial.  Flag it so it can be
@@ -379,7 +387,177 @@ def tool_codes_section(doc: dict) -> list[str]:
     return lines
 
 
+def touch_pipeline_section(doc: dict) -> list[str]:
+    """Where decoded touch contacts died inside the app.
+
+    captureVersion >= 8.  A capture used to record only what the device sent,
+    which answers nothing when well-formed contacts arrive and produce no
+    visible response.  These two blocks localize that to one stage without
+    another round trip to the reporter.
+    """
+    pipe = doc.get("touchPipeline")
+    settings = doc.get("touchSettings")
+    if not pipe and not settings:
+        return []
+
+    lines = ["## Touch pipeline", ""]
+
+    if settings:
+        area = (f"x={settings.get('areaX')} y={settings.get('areaY')} "
+                f"w={settings.get('areaWidth')} h={settings.get('areaHeight')}")
+        lines += [
+            "| Setting | Value |",
+            "|---|---|",
+            f"| Enable Finger Touch | **{settings.get('touchEnabled')}** |",
+            f"| Tap to Click | {settings.get('tapToClick')} |",
+            f"| Two-Finger Scroll | {settings.get('twoFingerScroll')} |",
+            f"| Pinch Zoom | {settings.get('pinchZoom')} |",
+            f"| Sensitivity | {settings.get('sensitivity')} |",
+            f"| Touch area | {area} |",
+            "",
+        ]
+
+    if not pipe:
+        return lines
+
+    decoded = pipe.get("framesDecoded", 0)
+    contacts = pipe.get("contactsDecoded", 0)
+    tracked = pipe.get("framesTracked", 0)
+    intents = sum(pipe.get(k, 0) for k in
+                  ("pointerMoves", "scrolls", "zooms", "rotates", "taps"))
+    lines += [
+        "| Stage | Count |",
+        "|---|---:|",
+        f"| Frames decoded | {decoded} |",
+        f"| Contacts decoded | {contacts} |",
+        f"| Dropped: touch disabled | {pipe.get('framesTouchDisabled', 0)} |",
+        f"| Dropped: no injection snapshot | {pipe.get('framesNoSnapshot', 0)} |",
+        f"| Dropped: pen arbitration | {pipe.get('framesPenBusy', 0)} |",
+        f"| Dropped: palm filter (contacts) | {pipe.get('contactsPalmRejected', 0)} |",
+        f"| Dropped: outside touch area (contacts) | {pipe.get('contactsOffArea', 0)} |",
+        f"| Frames reaching gesture tracker | {tracked} |",
+        f"| Intents posted | {intents} |",
+        "",
+    ]
+
+    # Observed coordinate extents vs the registry ceilings. Touch pointer
+    # motion is relative and scaled by coordinate/touchMax, so a ceiling above
+    # the reachable range shrinks every gesture by that ratio — invisible in
+    # the stage counts above, which all look healthy while the cursor falls
+    # short of the screen edge.
+    lo_x, hi_x = pipe.get("observedMinX"), pipe.get("observedMaxX")
+    lo_y, hi_y = pipe.get("observedMinY"), pipe.get("observedMaxY")
+    if hi_x is not None and hi_y is not None:
+        lines += [
+            "",
+            "### Observed coordinate range",
+            "",
+            "| Axis | Min | Max |",
+            "|---|---:|---:|",
+            f"| X | {lo_x} | {hi_x} |",
+            f"| Y | {lo_y} | {hi_y} |",
+            "",
+            "Compare each max against the registry's `touchMaxX`/`touchMaxY`. "
+            "**Only meaningful if the capture traced all four edges** — an "
+            "under-swept axis reads low for a reason that has nothing to do "
+            "with the sensor.",
+            "",
+        ]
+
+    # The verdict line. Each branch names one stage, in pipeline order, so the
+    # first thing that went wrong is the thing reported.
+    if decoded == 0:
+        lines.append("**Verdict:** the decoder produced no touch frames at all. "
+                     "The problem is at or above decode \u2014 check that the touch "
+                     "interface is registered and that its report reaches the "
+                     "right decoder.")
+    elif pipe.get("framesTouchDisabled", 0) >= decoded:
+        lines.append("**Verdict:** every frame was dropped because "
+                     "**Enable Finger Touch is off**. Not a defect \u2014 the "
+                     "setting needs turning on.")
+    elif pipe.get("framesPenBusy", 0) >= decoded:
+        lines.append("**Verdict:** every frame was dropped by **pen arbitration**. "
+                     "If the pen was not in use, this is a latched proximity "
+                     "state \u2014 see `DecoderState.bpt3ContainersSincePen` and "
+                     "`InputInjector.touchPenConfirmedBusy`.")
+    elif pipe.get("contactsOffArea", 0) >= contacts and contacts:
+        lines.append("**Verdict:** every contact projected **outside the touch "
+                     "area**. Either the crop rect excludes where fingers "
+                     "landed, or the registry's `touchMaxX`/`touchMaxY` are "
+                     "wrong for this device.")
+    elif tracked and not intents:
+        lines.append("**Verdict:** contacts reached the gesture tracker but it "
+                     "committed to no gesture. The fault is in "
+                     "`TouchStateTracker`, not in decode or arbitration.")
+    elif intents:
+        lines.append(f"**Verdict:** the pipeline posted {intents} intents \u2014 "
+                     "touch injection ran. A reported failure is downstream of "
+                     "MockTab (event routing, or the target app).")
+    lines.append("")
+    return lines
+
+
 # ── Upstream cross-reference ──────────────────────────────────────────────────
+
+def secondary_interfaces_section(doc: dict, kind: str) -> list[str]:
+    """Per-interface analysis for captures that recorded more than one.
+
+    captureVersion >= 7.  A tablet whose pen and touch data arrive on separate
+    HID interfaces is recorded on all of them at once; the primary interface's
+    data is what every section above already read, out of the top-level
+    `reports`.  This runs the same inventory and byte-range passes over each of
+    the others, since the interface holding the undecoded traffic is routinely
+    not the primary one — that is the entire reason the capture covers both.
+
+    An interface that recorded nothing is called out rather than skipped: a
+    listened-to interface that stayed silent for the whole session is what a
+    device sitting in a reduced boot mode looks like, and it points at a
+    mode-switch write rather than at a decoding problem.
+    """
+    interfaces = doc.get("interfaces")
+    if not isinstance(interfaces, list) or len(interfaces) < 2:
+        return []
+
+    lines = ["## Interfaces", "",
+             "This capture covers more than one HID interface. The sections "
+             "above describe the primary one.", ""]
+    for iface in interfaces:
+        if not isinstance(iface, dict):
+            continue
+        role = "primary" if iface.get("isPrimary") else "secondary"
+        label = (f"usage page `{iface.get('usagePage', '?')}` "
+                 f"usage `{iface.get('usage', '?')}`")
+        count = iface.get("sampleCount", 0)
+        lines.append(f"- {label} ({role}) — {count} events, "
+                     f"{len(iface.get('reports') or {})} report IDs")
+    lines.append("")
+
+    for iface in interfaces:
+        if not isinstance(iface, dict) or iface.get("isPrimary"):
+            continue
+        label = (f"usage page `{iface.get('usagePage', '?')}` "
+                 f"usage `{iface.get('usage', '?')}`")
+        lines += [f"### Secondary interface — {label}", ""]
+        if not iface.get("reports"):
+            lines += ["- ⚠ recorded nothing for the whole session. The driver "
+                      "was listening, so this is the device staying silent — "
+                      "consistent with an interface that needs a mode-switch "
+                      "feature write before it reports.", ""]
+            continue
+        # Same passes as the primary, over this interface's own reports and
+        # its own descriptor — `descriptorReadable` in these summaries was
+        # judged against that descriptor, not the primary's.
+        sub = {
+            "mode": doc.get("mode"),
+            "captureVersion": doc.get("captureVersion"),
+            "reports": iface.get("reports"),
+            "hidReportDescriptor": iface.get("hidReportDescriptor"),
+        }
+        lines += report_inventory(sub, kind)
+        lines += byte_ranges_section(sub, kind)
+        lines += discriminated_byte_ranges_section(sub, kind)
+    return lines
+
 
 def upstream_section(pid: Optional[int]) -> list[str]:
     lines = ["## Upstream cross-reference", ""]
@@ -545,6 +723,8 @@ def build_report(doc: dict, path: Path, do_upstream: bool) -> str:
     lines += byte_ranges_section(doc, kind)
     lines += discriminated_byte_ranges_section(doc, kind)
     lines += tool_codes_section(doc)
+    lines += secondary_interfaces_section(doc, kind)
+    lines += touch_pipeline_section(doc)
     if do_upstream:
         lines += upstream_section(pid)
     lines += draft_entry(doc, pid)

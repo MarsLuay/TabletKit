@@ -33,6 +33,21 @@ public struct DecoderState {
     /// CTH-690). Keyed by slot ID; containers carry only changed contacts,
     /// so the full active set lives here between reports.
     public var bpt3TouchSlots: [Int: TouchContact] = [:]
+    /// BPT3 containers decoded since the last pen report on this device.
+    ///
+    /// Pen and touch share one `DecoderState` across a device's interfaces,
+    /// which is what lets touch defer to the pen (`prevInProximity`). The
+    /// hazard is that `prevInProximity` is cleared *only* by a pen
+    /// proximity-exit report: if one is never delivered — a lost frame, a
+    /// firmware that goes quiet without one — touch is suppressed forever
+    /// with no way back short of re-enumerating the device.
+    ///
+    /// This counter is the way out. A pen that is genuinely in proximity
+    /// streams reports continuously, so any pen report resets it to zero;
+    /// containers piling up without one means the pen is gone and the flag
+    /// is stale. Counting containers rather than reading a clock keeps
+    /// decoders pure and their tests deterministic.
+    public var bpt3ContainersSincePen: Int = 0
     /// BT 0x80 container pad state — emit aux only on change.
     public var lastBTPadKeys: UInt8 = 0
     public var lastBTPadRing: UInt8 = 0x7F
@@ -94,34 +109,45 @@ public enum DecodeResult {
     /// Coordinates are in the same device-units space as `TabletPoint`
     /// (decoder must scale to `spec.maxX`/`spec.maxY`).  See `TouchContact`.
     ///
-    /// Currently emitted by no shipping decoder — Phase 1 plumbing for
-    /// Cintiq Pro 27 (DTH-271), Movink 13 (DTH-135), Cintiq 16 (DTH-1320),
-    /// Cintiq 24HD Touch (DTH-2400), Cintiq 22HD Touch (DTH-2200) once a
-    /// real capture confirms the per-family byte layout.
+    /// Emitted by `IntuosV2Decoder`'s BPT3-style per-family touch path and, as
+    /// of 2026-08-06, by `PrecisionTouchDecoder` for Cintiq Pro/DTH devices
+    /// whose touch report `WacomKnownDevice` derives a decoder for at
+    /// connect time. Devices with no recoverable touch coordinate maxima
+    /// still emit nothing; see `WacomDeviceRegistry`'s `touchMaxX`/`touchMaxY`
+    /// provenance comments for which devices those are.
     case touch([TouchContact])
 }
 
 /// A single capacitive contact point reported by a touch-capable Wacom display.
 /// `id` is a per-contact tracking identifier reused across frames for the same
-/// finger (typically 0–9 on 10-point devices).  `contactArea` is optional and
-/// only populated on devices that report contact-major.
+/// finger (typically 0–9 on 10-point devices). `contactArea` and
+/// `contactMinor` are optional raw major/minor footprint axes. They are only
+/// populated on devices that report those HID Digitizer usages.
 ///
 /// Both producers agree on that quantity: `IntuosV2Decoder.decodeTouchReport`
-/// takes report 0x21's per-slot major byte, and `PrecisionTouchDecoder` takes
-/// the HID Digitizer Width usage (0x0D/0x48), which is the major axis in that
-/// usage set.  Units still differ per device — this is a raw sensor value, not
-/// a normalized one, so any threshold tuned against it must be per-device.
+/// takes report 0x21's per-slot Width/Height bytes, and
+/// `PrecisionTouchDecoder` takes the HID Digitizer Width usage (0x0D/0x48).
+/// Units still differ per device — these are raw sensor values, not normalized
+/// ones, so any threshold tuned against them must be per-device.
 public struct TouchContact: Equatable {
     public let id: Int
     public let x: Int
     public let y: Int
     public let contactArea: Int?
+    public let contactMinor: Int?
 
-    public init(id: Int, x: Int, y: Int, contactArea: Int?) {
+    public init(
+        id: Int,
+        x: Int,
+        y: Int,
+        contactArea: Int?,
+        contactMinor: Int? = nil
+    ) {
         self.id = id
         self.x = x
         self.y = y
         self.contactArea = contactArea
+        self.contactMinor = contactMinor
     }
 }
 
@@ -156,6 +182,11 @@ public struct BLEPenResult {
 
 /// Emit a toolCompatibility warning if the tool code is not fully supported on the device.
 /// Updates `state.toolIsSupported` and appends `.toolCompatibility(msg)` to results if needed.
+///
+/// Internal decoder plumbing, not part of the public contract — every
+/// in-tree decoder calls this directly, but a consumer building on
+/// `TabletReportDecoder` doesn't need to.
+@_spi(TabletKitInternals)
 public func emitToolCompatibility(
     toolCode: UInt16,
     deviceFamily: String,

@@ -23,7 +23,7 @@ TabletKit is an independent, community-built project. It is not affiliated with,
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/Cyzor/TabletKit.git", from: "0.2.0")
+.package(url: "https://github.com/Cyzor/TabletKit.git", from: "0.3.0")
 ```
 
 Then add `"TabletKit"` to your target's dependencies and `import TabletKit`.
@@ -142,7 +142,7 @@ Some devices require a feature report before they will stream pen data. Check `s
 swift test
 ```
 
-runs the 346-test suite against fixture captures from real devices. No Xcode project required.
+runs the test suite (449 tests as of this writing) against fixture captures from real devices. No Xcode project required.
 
 ## Versioning
 

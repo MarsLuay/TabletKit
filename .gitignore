@@ -14,6 +14,10 @@ build/
 .swiftpm/
 Package.resolved
 
-# AI session files
-CLAUDE.md
 Notes/Scratch/
+
+# Python registry tooling
+__pycache__/
+*.pyc
+# Default --out of tools/verify_registry.py, written to the working directory.
+registry_audit.csv

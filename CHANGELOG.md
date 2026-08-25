@@ -47,8 +47,59 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   `GenericDigitizerFrame`. The layout is derived from the device's own report
   descriptor via `HIDReportDescriptorParser` rather than hardcoded per family,
   so it carries its own axis maxima and adapts to slot counts and optional
-  fields. No device path constructs one yet — every current touch decode still
-  runs through the Wacom vendor-specific paths.
+  fields. As of 2026-08-06, `WacomKnownDevice` derives one for any touch
+  report ID `IntuosV2Decoder` doesn't reserve — this is what fixed touch on
+  Cintiq Pro/DTH devices whose reports were previously discarded by a
+  report-ID dispatch gap.
+
+- Backfilled `touchMaxX`/`touchMaxY` on five Cintiq Pro/DTH registry entries
+  (0x0350, 0x0354, 0x03C0, 0x03C4, 0x03EC) from the `linuxwacom/wacom-hid-descriptors`
+  corpus, with provenance comments on each row.
+
+### Fixed
+
+- Cintiq Pro 32 (DTH-3220, `0x0352`) carried no init step, the only
+  IntuosV2 pen display in the registry missing one, so the device would
+  have stayed in its default reporting mode. Sends `[0x02, 0x02]` now, as
+  its thirty-five siblings already did.
+
+- Cintiq Pro 32 active area was libwacom's 686 × 381 mm. OpenTabletDriver
+  and Wacom's own spec sheet both put it near 700 × 396 mm, so the row now
+  reads 701.92 × 396.58 mm (`maxX` 140384, `maxY` 79316) and is promoted to
+  `.crossReferenced`.
+
+- `IntuosV2Decoder`'s report-ID dispatch had no case for `0x0C`, silently
+  discarding every touch report from Cintiq Pro/DTH pen displays. Touch
+  frames on those devices now decode via `PrecisionTouchDecoder`.
+
+- Intuos Pro M (PTH-651, `0x0315`) declared no finger touch and no touch
+  ring, so both were dead on a device that has them. Discovery captures
+  show its touch arriving as the same 64-byte BPT3 container already
+  decoded for Intuos5 L and CTH-690, and its ring streaming in the pad
+  report. Both are enabled now; no decoder change was required. Touch
+  coordinate maximums are derived rather than measured — the sensor
+  normalizes each axis independently to the full 12-bit range, which the
+  captures confirm by exceeding any isotropic prediction by 38%.
+
+- Intuos Pro M (PTH-651, `0x0315`), Intuos5 S (PTK-450, `0x0029`) and
+  Intuos5 M (PTK-650, `0x002A`) carried rounded spec-sheet active areas
+  instead of the digitizer's real extent. Every other tablet in this
+  family agrees with its own coordinate range to within half a
+  millimetre; these three were off by up to 12 mm, stretching the mapping
+  from tablet to screen. Corrected to match their coordinate ranges.
+
+### Removed
+
+- `XencelabsControl`, the deprecated typealias left behind when the type was
+  renamed to `XencelabsOutputProtocol`. Source-breaking for anything still
+  using the old name; the replacement has an identical surface, so the fix is
+  a rename. Recorded in `api-breakage-allowlist.txt`.
+
+### Changed
+
+- `TouchContact.init` gained a defaulted `contactMinor` parameter, which the
+  Swift API digester flags as a source-compatible but symbol-breaking change
+  (see `api-breakage-allowlist.txt`).
 - `classifyDigitizerInterface` — decides whether an unrecognized HID interface
   may have a pen driver attached, by checking whether its X/Y usages sit inside
   a Digitizer Touch Screen or Touch Pad collection. Usages alone cannot tell pen
